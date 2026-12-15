@@ -1,0 +1,41 @@
+name: TaskFlow checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_DB: taskflow
+          POSTGRES_PASSWORD: ${{ github.run_id }}-${{ github.run_attempt }}
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d taskflow"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: pip install -r backend/requirements.txt
+      - run: ruff check backend && pytest backend -q
+      - run: npm ci && npm test && npm run build && npx playwright install --with-deps chromium
+        working-directory: frontend
+      - name: Run browser tests with PostgreSQL
+        env:
+          DATABASE_URL: postgresql+psycopg://postgres:${{ github.run_id }}-${{ github.run_attempt }}@127.0.0.1:5432/taskflow
+          COOKIE_SECURE: 'false'
+          TASKFLOW_API_TEST: '1'
+        run: |
+          export JWT_SECRET=$(python -c "import secrets; print(secrets.token_hex(48))")
+          python -m uvicorn main:app --app-dir backend &
+          curl -fsS --retry 12 --retry-connrefused --retry-delay 2 http://127.0.0.1:8000/api/health
+          cd frontend && npm run test:e2e
+
